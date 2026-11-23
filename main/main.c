@@ -21,7 +21,7 @@
 #include "wifi_mgr.h"
 #include "dns_server.h"
 #include "web_server.h"
-#include "auth.h"
+#include "edit_mode.h"
 
 static const char *TAG = "main";
 
@@ -55,7 +55,7 @@ void app_main(void)
     esp_ota_mark_app_valid_cancel_rollback();
 
     config_init();
-    auth_init();
+    edit_mode_init();
     global_cfg_t g;
     config_get_global(&g);
 

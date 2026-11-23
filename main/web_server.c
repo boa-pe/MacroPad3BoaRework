@@ -19,7 +19,7 @@
 #include "ble_hid.h"
 #include "wifi_mgr.h"
 #include "status_led.h"
-#include "auth.h"
+#include "edit_mode.h"
 #include "latency.h"
 
 static const char *TAG = "web";
@@ -303,6 +303,9 @@ static esp_err_t h_status(httpd_req_t *req)
         cJSON_AddNumberToObject(l, "dev_avg_us", e.dev_avg_us);
         cJSON_AddNumberToObject(l, "dev_max_us", e.dev_max_us);
     }
+    int edit_left;
+    cJSON_AddBoolToObject(o, "edit", edit_mode_active(&edit_left));
+    cJSON_AddNumberToObject(o, "edit_ttl", edit_left);
     cJSON_AddNumberToObject(o, "active", config_active());
     cJSON_AddBoolToObject(o, "selecting", keyproc_selecting());
     cJSON_AddNumberToObject(o, "pending", keyproc_pending_profile());
@@ -442,104 +445,47 @@ static esp_err_t h_ota(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* ---------- physical-presence verification ---------- */
-
-#define SESSION_COOKIE "mp_session"
-
-static bool get_session_token(httpd_req_t *req, char *tok, size_t len)
-{
-    return httpd_req_get_cookie_val(req, SESSION_COOKIE, tok, &len) == ESP_OK;
-}
-
-static bool authed_ex(httpd_req_t *req, bool touch)
-{
-    char tok[AUTH_TOKEN_LEN + 2];
-    return get_session_token(req, tok, sizeof(tok)) && auth_session_valid(tok, touch);
-}
-
-static bool authed(httpd_req_t *req) { return authed_ex(req, false); }
+/* ---------- read-only / edit mode ---------- */
 
 typedef esp_err_t (*handler_fn_t)(httpd_req_t *req);
 
-/* every API route except the verification ones goes through here; user actions restart the
- * idle timer, background polls (/api/status) don't */
-static esp_err_t guarded(httpd_req_t *req)
+/* Requests that change something must carry this header. A web page from another site can't add a
+ * custom header without a CORS preflight (which this server never approves), so it can't use an
+ * open edit mode of the device behind the user's back. */
+#define CSRF_HDR "X-MacroPad"
+
+static bool has_csrf_hdr(httpd_req_t *req)
 {
-    if (!authed_ex(req, true)) return send_error(req, "401 Unauthorized", "verification required");
-    return ((handler_fn_t)req->user_ctx)(req);
+    return httpd_req_get_hdr_value_len(req, CSRF_HDR) > 0;
 }
 
-static esp_err_t guarded_passive(httpd_req_t *req)
+/* every route that changes something goes through here; it counts as user activity and restarts
+ * the edit-mode idle timer (background polls of /api/status don't) */
+static esp_err_t edit_only(httpd_req_t *req)
 {
-    if (!authed_ex(req, false)) return send_error(req, "401 Unauthorized", "verification required");
+    if (!has_csrf_hdr(req)) return send_error(req, "403 Forbidden", "missing " CSRF_HDR " header");
+    if (!edit_mode_touch()) return send_error(req, "403 Forbidden", "read-only: hold the encoder button for 5 s to edit");
     return ((handler_fn_t)req->user_ctx)(req);
 }
 
 /* POST /api/ping: the page reports user activity (clicks, typing) that caused no other request */
 static esp_err_t h_ping(httpd_req_t *req) { return send_ok(req); }
 
-static bool query_id(httpd_req_t *req, char id[AUTH_ID_LEN + 1])
+/* GET /api/mode -> {"edit":bool,"ttl":seconds until edit mode times out} */
+static esp_err_t h_mode(httpd_req_t *req)
 {
-    char q[64];
-    return httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
-           httpd_query_key_value(q, "id", id, AUTH_ID_LEN + 1) == ESP_OK;
-}
-
-static esp_err_t h_session(httpd_req_t *req)
-{
+    int left;
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddBoolToObject(o, "authed", authed(req));
+    cJSON_AddBoolToObject(o, "edit", edit_mode_active(&left));
+    cJSON_AddNumberToObject(o, "ttl", left);
     return send_json(req, o);
 }
 
-/* POST /api/auth/start -> {"id":"..","keys":[k1,k2,k3,k4],"ttl":60}  (keys are 0-based) */
-static esp_err_t h_auth_start(httpd_req_t *req)
-{
-    char id[AUTH_ID_LEN + 1];
-    uint8_t keys[AUTH_SEQ_LEN];
-    int ttl;
-    if (auth_start(id, keys, &ttl) != ESP_OK) return send_error(req, "429 Too Many Requests", "wait a few seconds");
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "id", id);
-    cJSON *arr = cJSON_AddArrayToObject(o, "keys");
-    for (int i = 0; i < AUTH_SEQ_LEN; i++) cJSON_AddItemToArray(arr, cJSON_CreateNumber(keys[i]));
-    cJSON_AddNumberToObject(o, "ttl", ttl);
-    return send_json(req, o);
-}
-
-/* GET /api/auth/status?id=.. -> {"state":"pending|ok|failed|expired|cancelled|none","progress":n,"ttl":s}
- * On "ok" the session cookie is set (once). */
-static esp_err_t h_auth_status(httpd_req_t *req)
-{
-    static const char *names[] = { "none", "pending", "ok", "failed", "expired", "cancelled" };
-    char id[AUTH_ID_LEN + 1], token[AUTH_TOKEN_LEN + 1];
-    int progress = 0, ttl = 0;
-    auth_state_t st = query_id(req, id) ? auth_status(id, &progress, &ttl, token) : AUTH_ST_NONE;
-    if (st == AUTH_ST_NONE) token[0] = 0;
-    char cookie[AUTH_TOKEN_LEN + 64];
-    if (st == AUTH_ST_OK && token[0]) {
-        snprintf(cookie, sizeof(cookie), SESSION_COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict", token);
-        httpd_resp_set_hdr(req, "Set-Cookie", cookie);
-    }
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "state", names[st]);
-    cJSON_AddNumberToObject(o, "progress", progress);
-    cJSON_AddNumberToObject(o, "ttl", ttl);
-    return send_json(req, o); /* cookie buffer is still in scope here */
-}
-
-static esp_err_t h_auth_cancel(httpd_req_t *req)
-{
-    char id[AUTH_ID_LEN + 1];
-    if (query_id(req, id)) auth_cancel_id(id);
-    return send_ok(req);
-}
-
+/* POST /api/logout: back to read-only mode */
 static esp_err_t h_logout(httpd_req_t *req)
 {
-    char tok[AUTH_TOKEN_LEN + 2];
-    if (get_session_token(req, tok, sizeof(tok))) auth_logout(tok);
-    httpd_resp_set_hdr(req, "Set-Cookie", SESSION_COOKIE "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    if (!has_csrf_hdr(req)) return send_error(req, "403 Forbidden", "missing " CSRF_HDR " header");
+    edit_mode_exit();
     return send_ok(req);
 }
 
@@ -565,35 +511,28 @@ esp_err_t web_server_start(bool setup_mode)
 
 #define REG(path, m, fn) do { httpd_uri_t u = { .uri = path, .method = m, .handler = fn }; \
                               httpd_register_uri_handler(h, &u); } while (0)
-    /* everything except the page itself (no data in it) and the verification endpoints
-     * needs a verified session */
-#define REG_AUTH(path, m, fn) do { httpd_uri_t u = { .uri = path, .method = m, .handler = guarded, \
+    /* reading is open (read-only mode); everything that changes something needs edit mode */
+#define REG_EDIT(path, m, fn) do { httpd_uri_t u = { .uri = path, .method = m, .handler = edit_only, \
                                                      .user_ctx = (void *)(fn) }; \
                                    httpd_register_uri_handler(h, &u); } while (0)
     REG("/", HTTP_GET, h_index);
-    REG("/api/session", HTTP_GET, h_session);
-    REG("/api/auth/start", HTTP_POST, h_auth_start);
-    REG("/api/auth/status", HTTP_GET, h_auth_status);
-    REG("/api/auth/cancel", HTTP_POST, h_auth_cancel);
-    REG_AUTH("/api/logout", HTTP_POST, h_logout);
-    REG_AUTH("/api/config", HTTP_GET, h_get_config);
-    REG_AUTH("/api/profile", HTTP_POST, h_set_profile);
-    REG_AUTH("/api/global", HTTP_POST, h_set_global);
-    REG_AUTH("/api/active", HTTP_POST, h_set_active);
-    REG_AUTH("/api/ping", HTTP_POST, h_ping);
-    {
-        httpd_uri_t u = { .uri = "/api/status", .method = HTTP_GET, .handler = guarded_passive, .user_ctx = (void *)h_status };
-        httpd_register_uri_handler(h, &u);
-    }
-    REG_AUTH("/api/scan", HTTP_GET, h_scan);
-    REG_AUTH("/api/wifi", HTTP_POST, h_wifi);
-    REG_AUTH("/api/ble/forget", HTTP_POST, h_ble_forget);
-    REG_AUTH("/api/reboot", HTTP_POST, h_reboot);
-    REG_AUTH("/api/factory", HTTP_POST, h_factory);
-    REG_AUTH("/api/ota", HTTP_POST, h_ota);
+    REG("/api/mode", HTTP_GET, h_mode);
+    REG("/api/status", HTTP_GET, h_status);
+    REG("/api/config", HTTP_GET, h_get_config);
+    REG("/api/logout", HTTP_POST, h_logout);
+    REG_EDIT("/api/ping", HTTP_POST, h_ping);
+    REG_EDIT("/api/profile", HTTP_POST, h_set_profile);
+    REG_EDIT("/api/global", HTTP_POST, h_set_global);
+    REG_EDIT("/api/active", HTTP_POST, h_set_active);
+    REG_EDIT("/api/scan", HTTP_GET, h_scan);
+    REG_EDIT("/api/wifi", HTTP_POST, h_wifi);
+    REG_EDIT("/api/ble/forget", HTTP_POST, h_ble_forget);
+    REG_EDIT("/api/reboot", HTTP_POST, h_reboot);
+    REG_EDIT("/api/factory", HTTP_POST, h_factory);
+    REG_EDIT("/api/ota", HTTP_POST, h_ota);
     if (setup_mode) REG("/*", HTTP_GET, h_captive);
 #undef REG
-#undef REG_AUTH
+#undef REG_EDIT
     ESP_LOGI(TAG, "web UI ready%s", setup_mode ? " (captive portal)" : "");
     return ESP_OK;
 }

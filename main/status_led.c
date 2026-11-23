@@ -8,11 +8,11 @@
 #include "config.h"
 #include "keyproc.h"
 #include "hid_out.h"
-#include "auth.h"
 
 static led_strip_handle_t s_strip;
 static bool s_setup;
 static volatile bool s_ota;
+static volatile int64_t s_edit_flash_until; /* ms */
 
 static void hw_write(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -38,10 +38,9 @@ static void led_task(void *arg)
         if (s_ota) {
             c[0] = c[1] = c[2] = 255;
             k = (ms % 200) < 100 ? 1.f : 0.f;
-        } else if (auth_capturing()) { /* web UI verification: white double flash */
+        } else if (ms < s_edit_flash_until) { /* edit mode on: 3 white flashes */
             c[0] = c[1] = c[2] = 255;
-            int t = ms % 1000;
-            k = (t < 100 || (t >= 200 && t < 300)) ? 1.f : 0.f;
+            k = ((s_edit_flash_until - ms) % 300) >= 150 ? 1.f : 0.f;
         } else if (keyproc_selecting()) { /* blink the colour of the profile being chosen */
             config_get_profile_color(keyproc_pending_profile(), c);
             k = (ms % 250) < 125 ? 1.f : 0.f; /* 4 Hz: clearly faster than the setup-mode blink */
@@ -82,3 +81,5 @@ void status_led_init(bool setup_mode)
 }
 
 void status_led_set_ota(bool active) { s_ota = active; }
+
+void status_led_flash_edit(void) { s_edit_flash_until = esp_timer_get_time() / 1000 + 900; }

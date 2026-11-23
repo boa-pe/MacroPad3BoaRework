@@ -7,7 +7,8 @@
 #include "config.h"
 #include "scanner.h"
 #include "hid_out.h"
-#include "auth.h"
+#include "edit_mode.h"
+#include "status_led.h"
 #include "latency.h"
 #include "class/hid/hid.h"
 
@@ -29,6 +30,7 @@ static uint32_t s_seq;
 /* encoder button */
 static bool s_btn_down;              /* pressed (after boot) and not yet released */
 static bool s_btn_long;              /* the current press already fired its long-press action */
+static bool s_btn_edit;              /* the current press already turned on web UI edit mode */
 static TickType_t s_btn_since;
 /* profile selection mode */
 static volatile bool s_selecting;
@@ -172,6 +174,16 @@ static void on_long_press(void)
     else sel_enter();
 }
 
+/* encoder button held for EDIT_HOLD_MS: web UI edit mode. The long press already started (or
+ * cancelled) profile selection at 1.5 s; holding on means the user wanted edit mode instead. */
+static void on_edit_hold(void)
+{
+    s_btn_edit = true;
+    if (s_selecting) sel_cancel();
+    edit_mode_enter();
+    status_led_flash_edit();
+}
+
 static void on_short_press(void)
 {
     if (s_selecting) {
@@ -189,18 +201,11 @@ static void handle(uint8_t ev)
     const bool press = ev & SCAN_EV_PRESS;
     key_action_t a;
 
-    /* web UI verification pending: key presses are the one-time code and never reach the host.
-     * Releases still pass, so a key held before the challenge started is released properly. */
-    if (press && auth_capturing()) {
-        if (k < NUM_BUTTONS) auth_key_pressed(k);
-        else if (k == KEY_ENC_SW) auth_cancel(); /* physical override: drop the challenge */
-        return;
-    }
-
     if (k == KEY_ENC_SW) {
         if (press) {
             s_btn_down = true;
             s_btn_long = false;
+            s_btn_edit = false;
             s_btn_since = xTaskGetTickCount();
         } else if (s_btn_down) { /* (ignores the release of a press that started before boot) */
             s_btn_down = false;
@@ -246,12 +251,13 @@ static void keyproc_task(void *arg)
 
     scan_event_t se;
     for (;;) {
-        /* while the encoder button is held, wake up when it becomes a long press */
+        /* while the encoder button is held, wake up when it becomes a long press, then when it
+         * reaches the edit-mode hold time */
         TickType_t wait = portMAX_DELAY;
-        if (s_btn_down && !s_btn_long) {
+        if (s_btn_down && !s_btn_edit) {
             TickType_t held = xTaskGetTickCount() - s_btn_since;
-            TickType_t lp = pdMS_TO_TICKS(LONG_PRESS_MS);
-            wait = held >= lp ? 0 : lp - held;
+            TickType_t due = pdMS_TO_TICKS(s_btn_long ? EDIT_HOLD_MS : LONG_PRESS_MS);
+            wait = held >= due ? 0 : due - held;
         }
         if (xQueueReceive(s_q, &se, wait) == pdTRUE) {
             /* presses are timed until their first report reaches the host */
@@ -260,6 +266,8 @@ static void keyproc_task(void *arg)
             lat_clear(); /* a press that sent nothing must not time a later report */
         } else if (s_btn_down && !s_btn_long) {
             on_long_press();
+        } else if (s_btn_down && !s_btn_edit) {
+            on_edit_hold();
         }
     }
 }

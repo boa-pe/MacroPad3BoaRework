@@ -15,6 +15,8 @@
  *      key 1..9          -> activate that profile and leave the mode
  *      short press       -> activate the shown profile and leave the mode
  *      long press        -> cancel, the previous profile stays active
+ *  - Encoder button held 5 s turns on web UI edit mode (see edit_mode.h). A profile selection the
+ *    same press started at 1.5 s is cancelled again.
  */
 void keyproc_start(void);
 /* Profile selection mode active, and the profile currently shown in it. */

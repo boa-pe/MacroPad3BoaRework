@@ -40,6 +40,7 @@ You set everything up from a web page in your browser, served by the macropad it
 | Turn the knob left / right | Two separate functions, sent once per click of the knob | In profile selection: previous / next profile |
 | Short press of the knob | Its own function (sent when you let go) | In profile selection: confirm |
 | Long press of the knob (1.5 s) | Enter profile selection | In profile selection: cancel |
+| Hold the knob down for 5 s | Allow changes in the settings page (edit mode) | |
 
 Out of the box:
 
@@ -82,7 +83,7 @@ The light always shows the **colour of the active profile**. Its pattern tells y
 | Slow "breathing" | No computer connected, waiting for USB or Bluetooth |
 | Fast blinking (4× per second) | **Profile selection.** The colour is the profile you are about to choose |
 | Slow blinking (once a second) | **Wi-Fi setup mode** (its own access point is on) |
-| White double flash | The settings page is waiting for you to **press the code keys** |
+| 3 white flashes | **Edit mode** turned on: the settings page now allows changes |
 | Fast white flashing | A firmware update is being installed. Don't unplug |
 
 ---
@@ -114,7 +115,7 @@ The settings page needs the macropad on your Wi-Fi network. The first time, you 
 
 1. Plug the macropad in. With no Wi-Fi saved, the light **blinks slowly**: it has opened its own Wi-Fi network called **MacroPad-XXXX**.
 2. On your phone or laptop, connect to **MacroPad-XXXX** (no password). The settings page usually opens by itself. If not, open **http://192.168.4.1** in a browser.
-3. Press the 4 keys the page shows (see [Opening the settings page](#6-opening-the-settings-page)).
+3. **Hold the knob down for 5 seconds** until the light flashes white 3 times. This allows changes in the page (see [Opening the settings page](#6-opening-the-settings-page)).
 4. Under **Wi-Fi networks**, press **Scan**, choose your network, type its password and press **Save networks**.
 5. The macropad restarts and joins your network. Reconnect your phone or laptop to your normal Wi-Fi.
 
@@ -130,20 +131,21 @@ On a computer or phone on the same network, open:
 
 If that doesn't load (some phones and older systems don't support `.local` names), use the macropad's IP address instead. It's shown in your router's device list, and in the settings page under *Status & maintenance*.
 
-### The code check
+### Read-only and edit mode
 
-Before showing anything, the page asks you to prove the macropad is in front of you:
+The page opens **read-only**. You can look at all profiles and settings, but you can't change anything. A bar at the top of the page says so, and the header shows **Read-only**.
 
-1. The page shows a picture of the 3×3 keys, with **4 keys numbered 1 to 4**.
-2. Press those keys on the macropad, **in that order**. The light flashes white twice a second while it waits, and the presses are not sent to your computer.
-3. Each correct key turns green. After the fourth, the settings page opens.
+To make changes:
 
-The code is new each time and is valid for 60 seconds. A wrong key ends the attempt; click **Show a new code** to try again. Pressing the knob cancels the check.
+1. **Hold the knob down for 5 seconds.** After 1.5 seconds the light starts blinking fast (profile selection). Keep holding; at 5 seconds profile selection is cancelled and the light **flashes white 3 times**.
+2. The page switches to **edit mode** by itself within a moment. The header shows **Editing** and the time left.
 
-You stay signed in until:
+Edit mode ends, and the page becomes read-only again, when:
 - **10 minutes pass without you using the page** (just leaving it open doesn't count as use),
-- you click **Lock** in the top-right corner, or
+- you click **Logout** in the top-right corner, or
 - the macropad restarts.
+
+Edit mode applies to the macropad, not to one browser: while it is on, any page open on your network can make changes. Click **Logout** when you're done.
 
 ---
 
@@ -281,14 +283,11 @@ Buttons:
 **The settings page doesn't open at `http://macropad.local`.**
 Use the IP address instead (from your router's device list). Make sure your phone or computer is on the same Wi-Fi network as the macropad. If the light breathes or is steady but the macropad isn't on Wi-Fi, it may be out of range of all saved networks. Hold key 1 while plugging in to enter setup mode and check the network list.
 
-**The page says "The macropad is not reachable".**
+**The header shows "offline".**
 The macropad restarted or left the network. Reload the page after a few seconds.
 
-**I pressed the code keys, but nothing happened.**
-Check the picture: key 1 is top-left and key 9 bottom-right. The light should be flashing white; if it isn't, the code has expired, so click **Show a new code**.
-
-**The keyboard stopped typing for a moment.**
-While someone has the code check open, key presses go to the check (the light flashes white). Pressing the knob cancels it, and it also ends by itself after 60 seconds.
+**I can't change anything in the page.**
+The page is read-only. Hold the knob down for 5 seconds until the light flashes white 3 times. If it switched back by itself, 10 minutes passed without activity or someone clicked **Logout**.
 
 **A key registers twice.**
 Increase **Debounce** in *Device*, e.g. to 8–10 ms.
