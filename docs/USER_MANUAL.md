@@ -40,7 +40,7 @@ You set everything up from a web page in your browser, served by the macropad it
 | Turn the knob left / right | Two separate functions, sent once per click of the knob | In profile selection: previous / next profile |
 | Short press of the knob | Its own function (sent when you let go) | In profile selection: confirm |
 | Long press of the knob (1.5 s) | Enter profile selection | In profile selection: cancel |
-| Hold the knob down for 5 s | Allow changes in the settings page (edit mode) | |
+| Hold the knob down for 5 s | Unlock the settings page (edit mode) | |
 
 Out of the box:
 
@@ -83,7 +83,7 @@ The light always shows the **colour of the active profile**. Its pattern tells y
 | Slow "breathing" | No computer connected, waiting for USB or Bluetooth |
 | Fast blinking (4× per second) | **Profile selection.** The colour is the profile you are about to choose |
 | Slow blinking (once a second) | **Wi-Fi setup mode** (its own access point is on) |
-| 3 white flashes | **Edit mode** turned on: the settings page now allows changes |
+| 3 white flashes | **Edit mode** turned on: the settings page shows your settings and allows changes |
 | Fast white flashing | A firmware update is being installed. Don't unplug |
 
 ---
@@ -115,7 +115,7 @@ The settings page needs the macropad on your Wi-Fi network. The first time, you 
 
 1. Plug the macropad in. With no Wi-Fi saved, the light **blinks slowly**: it has opened its own Wi-Fi network called **MacroPad-XXXX**.
 2. On your phone or laptop, connect to **MacroPad-XXXX** (no password). The settings page usually opens by itself. If not, open **http://192.168.4.1** in a browser.
-3. **Hold the knob down for 5 seconds** until the light flashes white 3 times. This allows changes in the page (see [Opening the settings page](#6-opening-the-settings-page)).
+3. **Hold the knob down for 5 seconds** until the light flashes white 3 times. This unlocks the page (see [Opening the settings page](#6-opening-the-settings-page)).
 4. Under **Wi-Fi networks**, press **Scan**, choose your network, type its password and press **Save networks**.
 5. The macropad restarts and joins your network. Reconnect your phone or laptop to your normal Wi-Fi.
 
@@ -129,23 +129,27 @@ On a computer or phone on the same network, open:
 
 > **http://macropad.local**
 
-If that doesn't load (some phones and older systems don't support `.local` names), use the macropad's IP address instead. It's shown in your router's device list, and in the settings page under *Status & maintenance*.
+If that doesn't load (some phones and older systems don't support `.local` names), use the macropad's IP address instead. It's shown in your router's device list, and in edit mode in the settings page under *Status & maintenance*.
 
 ### Read-only and edit mode
 
-The page opens **read-only**. You can look at all profiles and settings, but you can't change anything. A bar at the top of the page says so, and the header shows **Read-only**.
+The page opens **read-only**, and read-only shows nothing: no profiles, no settings, no status. A bar at the top of the page explains how to unlock it, and the header shows **Read-only**. This way nobody on your network can see your setup without being at the macropad.
 
-To make changes:
+To see and change your settings:
 
-1. **Hold the knob down for 5 seconds.** After 1.5 seconds the light starts blinking fast (profile selection). Keep holding; at 5 seconds profile selection is cancelled and the light **flashes white 3 times**.
-2. The page switches to **edit mode** by itself within a moment. The header shows **Editing** and the time left.
+1. **Open the page first**, on the computer or phone you want to use.
+2. **Hold the knob down for 5 seconds.** After 1.5 seconds the light starts blinking fast (profile selection). Keep holding; at 5 seconds profile selection is cancelled and the light **flashes white 3 times**.
+3. Within a moment the page switches to **edit mode** by itself and shows your settings. The header shows **Editing** and the time left.
 
-Edit mode ends, and the page becomes read-only again, when:
+Holding the knob unlocks edit mode for **one browser only**: the first one with the page open that asks within 60 seconds. That's why you should open the page before holding the knob. Every other browser stays read-only. If nobody takes edit mode within 60 seconds, hold the knob again.
+
+Edit mode ends, and the page becomes read-only again (it clears everything it showed), when:
 - **10 minutes pass without you using the page** (just leaving it open doesn't count as use),
-- you click **Logout** in the top-right corner, or
+- you click **Logout** in the top-right corner,
+- someone holds the knob for 5 seconds again (edit mode then goes to the next browser that asks), or
 - the macropad restarts.
 
-Edit mode applies to the macropad, not to one browser: while it is on, any page open on your network can make changes. Click **Logout** when you're done.
+Click **Logout** when you're done.
 
 ---
 
@@ -286,8 +290,11 @@ Use the IP address instead (from your router's device list). Make sure your phon
 **The header shows "offline".**
 The macropad restarted or left the network. Reload the page after a few seconds.
 
-**I can't change anything in the page.**
-The page is read-only. Hold the knob down for 5 seconds until the light flashes white 3 times. If it switched back by itself, 10 minutes passed without activity or someone clicked **Logout**.
+**The page shows no settings.**
+The page is read-only. With the page open, hold the knob down for 5 seconds until the light flashes white 3 times. If it switched back by itself, 10 minutes passed without activity, someone clicked **Logout**, or someone held the knob again.
+
+**I held the knob, but the page stays read-only.**
+Another browser took edit mode first (for example, another tab or device with the page open), or more than 60 seconds passed before the page asked. Close the other pages, keep this one open, and hold the knob again.
 
 **A key registers twice.**
 Increase **Debounce** in *Device*, e.g. to 8–10 ms.
