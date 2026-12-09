@@ -26,7 +26,7 @@ It replaces an earlier Arduino sketch. The pin assignment is the same, so existi
   - live key test and latency estimate
   - device settings, up to 5 Wi-Fi networks, config export and import
   - over-the-air firmware update
-- **Read-only web UI by default.** Anyone on the network can look at the settings. To change them, hold the encoder button for 5 s (edit mode). Edit mode ends after 10 minutes of web UI inactivity or with **Logout**.
+- **Locked web UI by default.** Without edit mode the page shows no settings or status, only how to unlock it. Hold the encoder button for 5 s with the page open: edit mode goes to that browser only. It ends after 10 minutes of web UI inactivity or with **Logout**.
 
 ## Hardware
 
@@ -133,21 +133,23 @@ USB on the ESP32-S3 is full-speed only, so the host polls at most every 1 ms. Sc
 
 ## Web API
 
-All routes are on port 80. Reading is always allowed (read-only mode). Routes marked ✏️ need **edit mode**, which is turned on at the device by holding the encoder button for 5 s; otherwise they answer `403`. Edit mode is device-wide and ends after 10 minutes without a ✏️ request, with `/api/logout`, or on reboot. Background polling of `/api/status` doesn't extend it.
+All routes are on port 80. Routes marked ✏️ need the **edit session**; otherwise they answer `403`. That includes reading the settings.
 
-Every ✏️ request and `/api/logout` must carry the header `X-MacroPad: 1` (any value). Browsers can't send it cross-site without a CORS preflight, which the device never approves, so other web pages can't make changes while edit mode is on.
+How a client gets the session: holding the encoder button for 5 s opens a 60-second claim window (`/api/status` shows `"claim":true`). The first `POST /api/claim` in that window gets a random session token in the cookie `mp_session` (HttpOnly, SameSite=Strict); later claims are refused. Only requests carrying that cookie are let in. The session ends after 10 minutes without a ✏️ request, with `/api/logout`, on reboot, or when the button is held again (the old token stops working and a new claim window opens). Background polling of `/api/status` doesn't extend it.
+
+Every ✏️ request, `/api/claim` and `/api/logout` must also carry the header `X-MacroPad: 1` (any value). Browsers can't send it cross-site without a CORS preflight, which the device never approves.
 
 | Method & path | ✏️ | Purpose |
 |---|---|---|
 | `GET /` | | The single-page UI (holds no data) |
-| `GET /api/mode` | | `{"edit":bool,"ttl":seconds left before edit mode times out}` |
-| `POST /api/logout` | | Leave edit mode (back to read-only) |
+| `GET /api/status` | | Without the session only `{"edit":false,"claim":bool}`. With it: link state, pressed keys, scan rate, encoder counts, Wi-Fi, latency estimate, `edit` / `edit_ttl` (seconds left) |
+| `POST /api/claim` | | Take the edit session during the claim window (sets the `mp_session` cookie) |
+| `POST /api/logout` | | End the edit session (back to read-only) |
 | `POST /api/ping` | ✏️ | Report user activity (restarts the 10-minute idle timer) |
-| `GET /api/config` | | Global settings, Wi-Fi network names, all profiles |
+| `GET /api/config` | ✏️ | Global settings, Wi-Fi network names, all profiles |
 | `POST /api/profile?i=0..8` | ✏️ | Update a profile (partial objects allowed; `{"reset":true}` restores defaults) |
 | `POST /api/global` | ✏️ | Device settings |
 | `POST /api/active` | ✏️ | `{"active":n}` switches the profile |
-| `GET /api/status` | | Link state, pressed keys, scan rate, encoder counts, Wi-Fi, latency estimate, `edit` / `edit_ttl` |
 | `GET /api/scan` | ✏️ | Wi-Fi scan results |
 | `POST /api/wifi` | ✏️ | `{"networks":[{"ssid","pass"?}…]}`, max 5; leaving out `pass` keeps the stored one |
 | `POST /api/ble/forget` | ✏️ | Delete all Bluetooth pairings |
@@ -163,8 +165,9 @@ Key actions in the JSON look like `{"t":type,"m":modifiers,"k":keycode,"u":usage
 
 ## Security notes
 
-- The web UI is plain HTTP and readable by anyone on the network, including all key actions. Don't store secrets (passwords) as *Type text* macros. Stored Wi-Fi passwords are never sent.
-- Edit mode is device-wide, not tied to one browser. While it is on, anyone on the network can change settings. Holding the encoder button proves physical access only at the moment edit mode starts, so press **Logout** when you are done.
+- Without the edit session the device gives out no settings or status. Stored Wi-Fi passwords are never sent, not even in edit mode.
+- The edit session belongs to the one browser that claimed it after the button was held. Other clients on the network, including direct API calls, get `403`. Open the page *before* holding the button, so your browser claims the session at once and nobody else gets the 60-second window.
+- The web UI is plain HTTP: someone who can sniff your Wi-Fi traffic could see settings and the session cookie while you edit. Don't store secrets (passwords) as *Type text* macros, and press **Logout** when you are done.
 - Edit mode lives in RAM. It ends after 10 minutes without changes or page activity, with **Logout**, or on a reboot.
 - Bluetooth uses "just works" pairing with bonding (no PIN), the usual choice for keyboards without a display.
 

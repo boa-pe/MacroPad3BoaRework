@@ -280,9 +280,18 @@ static esp_err_t h_set_active(httpd_req_t *req)
     return send_ok(req);
 }
 
+static bool session_ok(httpd_req_t *req, bool touch, int *remaining_s);
+
 static esp_err_t h_status(httpd_req_t *req)
 {
+    int edit_left;
     cJSON *o = cJSON_CreateObject();
+    /* read-only: nothing about the device's settings or state, only whether edit mode can be claimed */
+    if (!session_ok(req, false, &edit_left)) {
+        cJSON_AddBoolToObject(o, "edit", false);
+        cJSON_AddBoolToObject(o, "claim", edit_mode_claimable());
+        return send_json(req, o);
+    }
     const esp_app_desc_t *app = esp_app_get_description();
     cJSON_AddStringToObject(o, "fw", app->version);
     hid_link_t link = hid_out_link();
@@ -303,8 +312,7 @@ static esp_err_t h_status(httpd_req_t *req)
         cJSON_AddNumberToObject(l, "dev_avg_us", e.dev_avg_us);
         cJSON_AddNumberToObject(l, "dev_max_us", e.dev_max_us);
     }
-    int edit_left;
-    cJSON_AddBoolToObject(o, "edit", edit_mode_active(&edit_left));
+    cJSON_AddBoolToObject(o, "edit", true);
     cJSON_AddNumberToObject(o, "edit_ttl", edit_left);
     cJSON_AddNumberToObject(o, "active", config_active());
     cJSON_AddBoolToObject(o, "selecting", keyproc_selecting());
@@ -451,41 +459,62 @@ typedef esp_err_t (*handler_fn_t)(httpd_req_t *req);
 
 /* Requests that change something must carry this header. A web page from another site can't add a
  * custom header without a CORS preflight (which this server never approves), so it can't use an
- * open edit mode of the device behind the user's back. */
+ * open edit session of the device behind the user's back. */
 #define CSRF_HDR "X-MacroPad"
+/* edit session token: HttpOnly (page scripts can't read it), SameSite=Strict (not sent cross-site) */
+#define SESSION_COOKIE "mp_session"
+#define COOKIE_ATTRS "; Path=/; HttpOnly; SameSite=Strict"
 
 static bool has_csrf_hdr(httpd_req_t *req)
 {
     return httpd_req_get_hdr_value_len(req, CSRF_HDR) > 0;
 }
 
-/* every route that changes something goes through here; it counts as user activity and restarts
- * the edit-mode idle timer (background polls of /api/status don't) */
+/* true if the request carries the token of the live edit session; touch = counts as user activity */
+static bool session_ok(httpd_req_t *req, bool touch, int *remaining_s)
+{
+    char tok[EDIT_TOKEN_LEN + 1];
+    size_t len = sizeof(tok);
+    if (httpd_req_get_cookie_val(req, SESSION_COOKIE, tok, &len) != ESP_OK) {
+        if (remaining_s) *remaining_s = 0;
+        return false;
+    }
+    return edit_mode_check(tok, touch, remaining_s);
+}
+
+/* Every API route except /api/status, /api/claim and /api/logout goes through here: reading the
+ * settings needs the edit session as much as changing them. A request counts as user activity and
+ * restarts the idle timer (background polls of /api/status don't). */
 static esp_err_t edit_only(httpd_req_t *req)
 {
     if (!has_csrf_hdr(req)) return send_error(req, "403 Forbidden", "missing " CSRF_HDR " header");
-    if (!edit_mode_touch()) return send_error(req, "403 Forbidden", "read-only: hold the encoder button for 5 s to edit");
+    if (!session_ok(req, true, NULL)) return send_error(req, "403 Forbidden", "read-only: hold the encoder button for 5 s to edit");
     return ((handler_fn_t)req->user_ctx)(req);
 }
 
 /* POST /api/ping: the page reports user activity (clicks, typing) that caused no other request */
 static esp_err_t h_ping(httpd_req_t *req) { return send_ok(req); }
 
-/* GET /api/mode -> {"edit":bool,"ttl":seconds until edit mode times out} */
-static esp_err_t h_mode(httpd_req_t *req)
+/* POST /api/claim: after the encoder button was held, the first browser to ask gets the session */
+static esp_err_t h_claim(httpd_req_t *req)
 {
-    int left;
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddBoolToObject(o, "edit", edit_mode_active(&left));
-    cJSON_AddNumberToObject(o, "ttl", left);
-    return send_json(req, o);
+    if (!has_csrf_hdr(req)) return send_error(req, "403 Forbidden", "missing " CSRF_HDR " header");
+    char tok[EDIT_TOKEN_LEN + 1];
+    if (!edit_mode_claim(tok, sizeof(tok))) return send_error(req, "403 Forbidden", "nothing to claim: hold the encoder button for 5 s");
+    char cookie[sizeof(SESSION_COOKIE) + EDIT_TOKEN_LEN + sizeof(COOKIE_ATTRS) + 2];
+    snprintf(cookie, sizeof(cookie), SESSION_COOKIE "=%s" COOKIE_ATTRS, tok);
+    httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+    return send_ok(req);
 }
 
-/* POST /api/logout: back to read-only mode */
+/* POST /api/logout: ends the edit session (back to read-only) */
 static esp_err_t h_logout(httpd_req_t *req)
 {
     if (!has_csrf_hdr(req)) return send_error(req, "403 Forbidden", "missing " CSRF_HDR " header");
-    edit_mode_exit();
+    char tok[EDIT_TOKEN_LEN + 1];
+    size_t len = sizeof(tok);
+    if (httpd_req_get_cookie_val(req, SESSION_COOKIE, tok, &len) == ESP_OK) edit_mode_exit(tok);
+    httpd_resp_set_hdr(req, "Set-Cookie", SESSION_COOKIE "=" COOKIE_ATTRS "; Max-Age=0");
     return send_ok(req);
 }
 
@@ -511,15 +540,15 @@ esp_err_t web_server_start(bool setup_mode)
 
 #define REG(path, m, fn) do { httpd_uri_t u = { .uri = path, .method = m, .handler = fn }; \
                               httpd_register_uri_handler(h, &u); } while (0)
-    /* reading is open (read-only mode); everything that changes something needs edit mode */
+    /* without the edit session only the page itself, the edit-mode state and the claim are open */
 #define REG_EDIT(path, m, fn) do { httpd_uri_t u = { .uri = path, .method = m, .handler = edit_only, \
                                                      .user_ctx = (void *)(fn) }; \
                                    httpd_register_uri_handler(h, &u); } while (0)
     REG("/", HTTP_GET, h_index);
-    REG("/api/mode", HTTP_GET, h_mode);
     REG("/api/status", HTTP_GET, h_status);
-    REG("/api/config", HTTP_GET, h_get_config);
+    REG("/api/claim", HTTP_POST, h_claim);
     REG("/api/logout", HTTP_POST, h_logout);
+    REG_EDIT("/api/config", HTTP_GET, h_get_config);
     REG_EDIT("/api/ping", HTTP_POST, h_ping);
     REG_EDIT("/api/profile", HTTP_POST, h_set_profile);
     REG_EDIT("/api/global", HTTP_POST, h_set_global);

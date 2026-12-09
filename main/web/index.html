@@ -112,7 +112,7 @@ kbd{display:inline-block;font:600 13px system-ui,sans-serif;padding:3px 8px;bord
 #cMode{margin-left:auto}
 #cMode.edit{color:var(--fg);border-color:var(--warn)}#cMode.edit i{background:var(--warn)}
 #logoutBtn{padding:5px 12px;font-size:13px}
-#logoutBtn[hidden]{display:none}
+#logoutBtn[hidden],.chip[hidden]{display:none}
 fieldset.ed{border:0;margin:0;padding:0;min-width:0}
 .robar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--mut);border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:14px}
 .robar.edit{border-left-color:var(--warn)}
@@ -123,17 +123,18 @@ fieldset.ed{border:0;margin:0;padding:0;min-width:0}
 <body>
 <header>
   <h1>MacroPad 3</h1>
-  <span class="chip" id="cUsb"><i></i>USB</span>
-  <span class="chip" id="cBle"><i></i>Bluetooth</span>
-  <span class="chip" id="cWifi"><i></i>Wi-Fi</span>
-  <span class="chip" id="cProf">Profile –</span>
+  <span class="chip st" id="cUsb" hidden><i></i>USB</span>
+  <span class="chip st" id="cBle" hidden><i></i>Bluetooth</span>
+  <span class="chip st" id="cWifi" hidden><i></i>Wi-Fi</span>
+  <span class="chip st" id="cProf" hidden>Profile –</span>
   <span class="chip" id="cMode"><i></i>Read-only</span>
   <button class="sec" id="logoutBtn" title="Leave edit mode: the web UI becomes read-only again" hidden>Logout</button>
 </header>
 
 <main>
-<div class="robar" id="roBar" role="status" aria-live="polite"><span id="roText">Read-only. To change settings, <b>hold the encoder button for 5 seconds</b> (the LED flashes white 3 times).</span><span class="msg" id="roMsg"></span></div>
+<div class="robar" id="roBar" role="status" aria-live="polite"><span id="roText">Read-only. Settings are shown only in edit mode. To edit, <b>hold the encoder button for 5 seconds</b> (the LED flashes white 3 times) while this page is open; edit mode goes to the first browser that has the page open within 60 seconds.</span><span class="msg" id="roMsg"></span></div>
 
+<div id="app" hidden>
 <section id="setupSec" hidden>
   <h2>Wi-Fi setup</h2>
   <p class="hint" style="margin-top:0">The macropad is in setup mode. Pick your network; it reboots and joins it, then the UI is at <b>http://<span class="hn">macropad</span>.local</b> or its IP address.</p>
@@ -206,6 +207,7 @@ fieldset.ed{border:0;margin:0;padding:0;min-width:0}
   </div></fieldset>
   <span class="msg" id="mMsg"></span>
 </section>
+</div>
 </main>
 
 <script>
@@ -245,18 +247,20 @@ function range(a,b){const r=[];for(let i=a;i<=b;i++)r.push(i);return r}
 
 let cfg=null, cur=0, edit=null, selKey=0, status={};
 
-/* changing requests carry X-MacroPad: the device rejects them otherwise (blocks cross-site requests) */
+/* API requests carry X-MacroPad: the device rejects them otherwise (blocks cross-site requests).
+ * The edit session itself is an HttpOnly cookie the device sets on /api/claim. */
 const HDR={'X-MacroPad':'1'};
 async function raw(path,opt={}){
-  if(opt.method==='POST'||path==='/api/scan')opt.headers=Object.assign({},opt.headers,HDR);
+  opt.headers=Object.assign({},opt.headers,HDR);opt.credentials='same-origin';
   const r=await fetch(path,opt);const t=await r.text();let j={};try{j=JSON.parse(t)}catch(e){}return {r,j}}
 async function api(path,opt){const {r,j}=await raw(path,opt);
   if(r.status===403&&editMode)setMode(false,0,'Edit mode ended'); /* timed out or logged out elsewhere */
   if(!r.ok)throw new Error(j.error||r.statusText);return j}
 
 /* ---------- read-only / edit mode ----------
- * The page is always readable. Edit mode is turned on at the device (encoder button held 5 s) and
- * ends after 10 minutes without user activity in the web UI, or with Logout. Clicks, typing and
+ * Read-only shows no settings or status at all. Edit mode is started at the device (encoder button
+ * held 5 s); the page then claims the session (the device hands it to the first browser that asks)
+ * and loads the settings. It ends after 10 minutes without user activity in the web UI, or with Logout. Clicks, typing and
  * edits count as activity; they are reported to the device (at most every 30 s) so its timer is
  * restarted. Background status polling doesn't count. */
 const PING_MS=30*1000;
@@ -269,12 +273,16 @@ function setMode(on,ttl,why){
   $('cMode').lastChild.textContent=on?`Editing · ${fmtTtl(ttl||0)}`:'Read-only';
   if(!changed)return;
   document.querySelectorAll('fieldset.ed').forEach(f=>f.disabled=!on);
+  $('app').hidden=!on;
+  document.querySelectorAll('.chip.st').forEach(c=>c.hidden=!on);
+  if(on)load().catch(e=>msg('pMsg','Could not load config: '+e.message,1));
+  else wipe();
   $('cMode').classList.toggle('edit',on);
   $('cMode').title=on?'Edit mode ends after 10 minutes without activity in the web UI':'Hold the encoder button for 5 s to edit';
   $('logoutBtn').hidden=!on;
   $('roBar').classList.toggle('edit',on);
   $('roText').innerHTML=on?'<b>Edit mode.</b> Changes are allowed until you press <b>Logout</b> or leave the web UI idle for 10 minutes.'
-    :'Read-only. To change settings, <b>hold the encoder button for 5 seconds</b> (the LED flashes white 3 times).';
+    :'Read-only. Settings are shown only in edit mode. To edit, <b>hold the encoder button for 5 seconds</b> (the LED flashes white 3 times) while this page is open; edit mode goes to the first browser that has the page open within 60 seconds.';
   if(why)msg('roMsg',why);
   if(on)lastAct=lastPing=Date.now();
 }
@@ -282,6 +290,20 @@ setInterval(()=>{
   const now=Date.now();
   if(editMode&&lastAct>lastPing&&now-lastPing>=PING_MS){lastPing=now;raw('/api/ping',{method:'POST'}).catch(()=>{})}
 },5000);
+/* leaving edit mode: drop everything that was loaded from the device */
+function wipe(){
+  cfg=null;edit=null;status={};pick=null;mpick=null;wnets=[];
+  ['tabs','pad','editor','wNets','stat'].forEach(id=>$(id).innerHTML='');
+  $('wList').innerHTML='<option value="">– press Scan –</option>';
+  document.querySelectorAll('#app input,#app textarea').forEach(i=>{if(i.type==='checkbox')i.checked=false;else i.value=''});
+  $('cProf').innerHTML='Profile –';
+}
+let claiming=false;
+async function claim(){
+  if(claiming)return;claiming=true;
+  try{await raw('/api/claim',{method:'POST'})}catch(e){}
+  claiming=false;
+}
 $('logoutBtn').onclick=async()=>{await raw('/api/logout',{method:'POST'}).catch(()=>{});setMode(false,0,'Logged out')};
 
 const post=(p,b)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
@@ -557,8 +579,10 @@ function chip(id,on,text){const c=$(id);c.classList.toggle('on',on);if(text)c.la
 
 async function poll(){
   try{
-    const s=await api('/api/status');const prev=status;status=s;
+    const s=await api('/api/status');
     setMode(s.edit,s.edit_ttl,!modeKnown?'':s.edit?'Edit mode on':'Edit mode ended (10 minutes without activity, or Logout)');
+    if(!s.edit){if(s.claim)claim();setTimeout(poll,300);return} /* read-only: the device tells nothing else */
+    const prev=status;status=s;
     if(prev.enc_ccw!==undefined){if(s.enc_ccw!==prev.enc_ccw)flashSeg(KEY_ENC_CCW);if(s.enc_cw!==prev.enc_cw)flashSeg(KEY_ENC_CW)}
     /* estimated key-to-host latency of the active link (measured on the device + scan/interval model) */
     const L=s.lat, latTxt=L?` ≈ ${fmtMs(L.avg_us)}`:'';
@@ -662,7 +686,6 @@ $('mOta').onclick=async()=>{const f=$('mFw').files[0];if(!f)return msg('mMsg','C
 
 
 document.querySelectorAll('fieldset.ed').forEach(f=>f.disabled=true); /* read-only until /api/status says otherwise */
-load().catch(e=>msg('pMsg','Could not load config: '+e.message,1));
 poll();
 </script>
 </body>
